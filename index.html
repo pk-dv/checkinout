@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="th">
+ <head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ลงงาน — น้องมะนาว</title>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js" ></script>
+<style>
+  :root{--ink:#111827;--sub:#6B7280;--bg:#F7F7F9;--card:#fff;}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);font:16px/1.55 system-ui;color:var(--ink)}
+  .wrap{max-width:560px;margin:28px auto;padding:0 18px}
+  .card{background:var(--card);border-radius:18px;padding:22px 20px;box-shadow:0 10px 30px rgba(0,0,0,.06)}
+  .head{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+  .logo{width:46px;height:46px;border-radius:12px;overflow:hidden;background:#fff;display:grid;place-items:center}
+  .logo img{width:100%;height:100%;object-fit:cover}
+  h1{margin:0;font-size:18px} .sub{color:var(--sub);font-size:13px}
+  .center{text-align:center} .big{font-size:20px;font-weight:800}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}
+  .btn{border:0;border-radius:14px;padding:16px 14px;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.08)}
+  .in{background:#FFE082} .out{background:#C5E1A5} .hidden{display:none}
+  .info{margin-top:14px;padding:12px 14px;border-radius:12px;background:#f3f4f6;font-size:14px;color:#374151}
+  .footer{margin-top:18px;font-size:12px;color:#9CA3AF;text-align:center}
+</style>
+ </head>
+<body>
+
+<div class="wrap">
+  <div class="card">
+    <div class="head">
+      <div class="logo">
+        <img src="https://drive.google.com/thumbnail?id=1kmn1GkhvzuXucp3DqSdtQ6_cUdPxBPMN&sz=w128"
+             alt="น้องมะนาว" referrerpolicy="no-referrer">
+      </div>
+      <div>
+        <h1>ลงเวลางาน — น้องมะนาว</h1>
+        <div class="sub" id="subdate">กำลังโหลด…</div>
+      </div>
+    </div>
+
+    <div id="hello" class="center big">สวัสดี พี่…</div>
+    <div id="placehint" class="center sub" style="margin-top:6px;">สถานที่: กำลังระบุตำแหน่ง…</div>
+
+    <div class="row" style="margin-top:18px">
+      <button class="btn in"  id="btnIn">🟡 เข้างาน</button>
+      <button class="btn out" id="btnOut">🟢 ออกงาน</button>
+    </div>
+
+    <div id="result" class="info hidden"></div>
+    <!-- ปุ่มปิดหน้าต่าง (ผู้ใช้กดเอง) -->
+    <button id="btnClose" class="btn hidden" style="margin-top:10px;width:100%">ปิดหน้าต่าง</button>
+
+    <div class="sub" style="margin-top:10px;">
+      หากเปิดจากเบราว์เซอร์ภายนอก ระบบจะไม่ปิดหน้าต่างอัตโนมัติ
+    </div>
+  </div>
+  <div class="footer">© Nong Manow · LIFF attendance</div>
+</div>
+
+<!-- <script src="https://static.line-scdn.net/liff/edge/versions/2.22.3/sdk.js" crossorigin="anonymous"></script> -->
+<script>
+/* ===== CONFIG ===== */
+const LIFF_ID = "2008276205-qNPbWVzZ";
+const END_URL = "https://primary-production-2aafa.up.railway.app/webhook/attendance-redirect/log";
+const DEBUG = false;
+
+/* ===== helpers & UI ===== */
+const $ = s => document.querySelector(s);
+const wait = ms => new Promise(r=>setTimeout(r,ms));
+const thaiDate = (d=new Date()) => d.toLocaleDateString('th-TH-u-ca-gregory',
+  {weekday:'long',year:'numeric',month:'long',day:'numeric',timeZone:'Asia/Bangkok'});
+const thaiTime = (d=new Date()) => d.toLocaleTimeString('th-TH-u-ca-gregory',
+  {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'Asia/Bangkok'});
+function tick(){ $('#subdate').textContent = `${thaiDate()} · ${thaiTime()}`; }
+setInterval(tick, 1000); tick();
+
+/* ========= จุดอ้างอิง & นโยบายความแม่นยำ ========= */
+const GEO_PLACES = [
+  { name: 'S.House',     lat: 13.7062045, lng: 100.6022147, baseRadius: 300 },
+  { name: 'J.Residence', lat: 13.6189542, lng: 100.618298,  baseRadius: 300 },
+];
+const DYNAMIC_MARGIN    = 120;
+const MIN_ACCEPT_RADIUS = 250;
+const MAX_ACCEPT_RADIUS = 450;
+const ACC_LIMIT_WARN    = 200;
+const ACC_LIMIT_REJECT  = 2000;
+
+const toRad = x => x * Math.PI / 180;
+function distMeter(lat1,lng1,lat2,lng2){
+  const R=6371000, dLat=toRad(lat2-lat1), dLng=toRad(lng2-lng1);
+  const a=Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLng/2)**2;
+  return 2*R*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+}
+function clamp(n, lo, hi){ return Math.min(hi, Math.max(lo, n)); }
+function calcAcceptRadius(baseRadius, accuracy){
+  const acc = Number.isFinite(accuracy) ? accuracy : 0;
+  return clamp(Math.max(baseRadius, acc + DYNAMIC_MARGIN), MIN_ACCEPT_RADIUS, MAX_ACCEPT_RADIUS);
+}
+function resolvePlace(geo){
+  if (geo?.lat==null || geo?.lng==null) return { place: null, note: 'no-geo' };
+  for (const p of GEO_PLACES){
+    const d = distMeter(geo.lat, geo.lng, p.lat, p.lng);
+    const acceptR = calcAcceptRadius(p.baseRadius, geo.acc);
+    if (d <= acceptR) return { place: p.name, note: `in-area:${p.name}`, distance: Math.round(d), acceptRadius: Math.round(acceptR) };
+  }
+  return { place: null, note: 'out-of-areas' };
+}
+
+/* ========= LIFF ========= */
+let profile = {displayName:'', userId:''};
+function decodeSubFromIdToken(tok){
+  try{ const payload = tok.split('.')[1]; if(!payload) return null;
+       const json = JSON.parse(atob(payload.replace(/-/g,'+').replace(/_/g,'/')));
+       return json?.sub || null; }catch{ return null; }
+}
+
+async function init(){
+  try{
+    await liff.init({ liffId: LIFF_ID });
+    if(!liff.isLoggedIn()){ liff.login(); return; }
+    await liff.ready;
+
+    const idToken = liff.getIDToken();
+    try { profile = await liff.getProfile(); } catch(e) { profile = {}; }
+    if (!profile.userId && idToken) profile.userId = decodeSubFromIdToken(idToken);
+    if (!profile.displayName) profile.displayName = "(ไม่ทราบชื่อ)";
+    $('#hello').textContent = `สวัสดี พี่${profile.displayName}`;
+    $('#placehint').textContent = 'สถานที่: กำลังระบุตำแหน่ง…';
+
+    // พยายามอ่านพิกัดเพื่อโชว์สถานที่ล่วงหน้า
+    previewPlace();
+  }catch(e){ showError(e?.message || e); }
+}
+init();
+
+function showError(msg){
+  const box = $('#result');
+  box.classList.remove('hidden');
+  box.innerHTML = `❌ เกิดข้อผิดพลาด: <b style="color:#DC2626">${msg}</b>`;
+}
+
+/* ===== กล่องเด้งขอสิทธิ์ตำแหน่ง ===== */
+function ensureGeoPromptBox(){
+  if ($('#geoPrompt')) return;
+  const div = document.createElement('div');
+  div.id = 'geoPrompt';
+  div.className = 'info';
+  div.style.marginTop = '10px';
+  div.innerHTML = `
+    <b>ต้องการตำแหน่งปัจจุบัน</b><br>
+    เพื่อยืนยันสถานที่ กรุณาอนุญาตให้เข้าถึงตำแหน่ง (GPS).<br>
+    <button id="btnAskGeo" class="btn" style="margin-top:8px;width:100%">อนุญาตใช้ตำแหน่ง</button>
+    <div class="sub" style="margin-top:6px">
+      ถ้าเคยกด <b>ไม่อนุญาต</b>:<br>
+      • LINE: ตั้งค่า > ความเป็นส่วนตัว > ตำแหน่ง > อนุญาต<br>
+      • iOS Safari: Settings > Privacy & Security > Location Services > Safari > While Using<br>
+      • Android/Chrome: Settings > Location > App permissions > อนุญาตเบราว์เซอร์/LINE
+    </div>`;
+  $('.card').appendChild(div);
+  $('#btnAskGeo').addEventListener('click', ()=> previewPlace(true));
+}
+function showGeoPrompt(){ ensureGeoPromptBox(); $('#geoPrompt').classList.remove('hidden'); }
+function hideGeoPrompt(){ const box=$('#geoPrompt'); if (box) box.classList.add('hidden'); }
+
+/* ===== ขอพิกัดพร้อมจัดการสถานะ permission ===== */
+async function getGeo(required){
+  if (!navigator.geolocation){
+    showError('อุปกรณ์ไม่รองรับการระบุตำแหน่ง'); showGeoPrompt(); return null;
+  }
+  // เช็ค permission ถ้ารองรับ (iOS บางเวอร์ชันไม่รองรับ)
+  try{
+    const p = await navigator.permissions?.query({ name: 'geolocation' });
+    if (p && p.state === 'denied'){
+      if (required) showGeoPrompt();
+      return null;
+    }
+  }catch{} // ignore
+
+  return await new Promise(resolve=>{
+    navigator.geolocation.getCurrentPosition(
+      pos => { hideGeoPrompt(); resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy }); },
+      err => {
+        // code: 1=permission denied, 2=position unavailable, 3=timeout
+        if (required) showGeoPrompt();
+        resolve(null);
+      },
+      { enableHighAccuracy:true, timeout:10000, maximumAge:0 }
+    );
+  });
+}
+
+/* ---- แสดงชื่อสถานที่ล่วงหน้า (ไม่บันทึก) ---- */
+async function previewPlace(forceAsk=false){
+  const geo = await getGeo(forceAsk);   // ถ้ากดปุ่มในกล่อง จะ force ขอสิทธิ์
+  if (!geo){ $('#placehint').textContent = 'สถานที่: ต้องอนุญาตตำแหน่งก่อน'; return; }
+  const pick = resolvePlace(geo);
+  $('#placehint').textContent = pick.place ? `สถานที่: ${pick.place}` : 'สถานที่: นอกพื้นที่ที่กำหนด';
+}
+
+/* ===== บันทึกเข้างาน/ออกงาน ===== */
+async function send(mode){
+  const box = $('#result');
+  box.classList.remove('hidden');
+  box.textContent = `⌛ กำลังบันทึก ${mode==='checkout'?'เวลาออกงาน':'เวลาเข้างาน'} …`;
+  $('#btnIn').disabled = true; $('#btnOut').disabled = true;
+
+  const geo = await getGeo(true); // ต้องมีพิกัด ถ้าไม่มีก็จบและแสดงกล่องขอสิทธิ์
+  if (!geo){
+    box.innerHTML = `⚠️ ไม่สามารถอ่านตำแหน่งได้ — โปรดอนุญาตการใช้งานตำแหน่งแล้วกดบันทึกอีกครั้ง`;
+    $('#btnIn').disabled = false; $('#btnOut').disabled = false;
+    return;
+  }
+
+  let warnHtml = '';
+  if (geo.acc != null && geo.acc > ACC_LIMIT_REJECT) {
+    warnHtml += `<div style="margin-top:6px;color:#b91c1c">⚠️ ตำแหน่งไม่แม่นยำมาก (±${Math.round(geo.acc)} ม.) ระบบยังอนุญาตให้บันทึก</div>`;
+  }
+
+  const pick = resolvePlace(geo);
+
+  if (DEBUG) {
+    const debugList = GEO_PLACES.map(p => {
+      const d = distMeter(geo.lat, geo.lng, p.lat, p.lng);
+      const r = calcAcceptRadius(p.baseRadius, geo.acc);
+      return `${p.name}: ${Math.round(d)}m (acc±${Math.round(geo.acc || 0)}m, allow≤${Math.round(r)}m)`;
+    }).join('<br>');
+    $('#result').innerHTML =
+      `ℹ️ ตำแหน่ง: ${geo.lat?.toFixed(6)}, ${geo.lng?.toFixed(6)} (acc±${Math.round(geo.acc || 0)} ม.)<br>` + debugList;
+  }
+
+  let placeUsed = pick.place;
+  let outNote = '';
+  if (!placeUsed) {
+    placeUsed = 'Out-of-area';
+    outNote = `<div style="margin-top:6px;color:#b45309">⚠️ อยู่นอกพื้นที่ที่กำหนด ระบบยังอนุญาตให้บันทึก</div>`;
+    pick.note = (pick.note || 'out-of-areas') + ':allowed';
+  }
+  $('#placehint').textContent = `สถานที่: ${placeUsed}`;
+
+  if (geo.acc != null && geo.acc > ACC_LIMIT_WARN) {
+    warnHtml += `<div style="margin-top:6px;color:#b45309">⚠️ ตำแหน่งไม่แม่นยำ (±${Math.round(geo.acc)} ม.) ระบบเผื่อรัศมีให้แล้ว</div>`;
+  }
+
+  const payload = {
+    timestamp_iso: new Date().toISOString(), tz: 'Asia/Bangkok',
+    mode,
+    place: placeUsed,
+    place_note: pick.note,
+    place_distance_m: pick.distance ?? null,
+    place_accept_radius_m: pick.acceptRadius ?? null,
+    userId: profile.userId, displayName: profile.displayName,
+    idToken: liff.getIDToken(),
+    lat: geo.lat, lng: geo.lng, accuracy: geo.acc
+  };
+
+  try{
+    const r = await fetch(END_URL, {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
+    });
+    if(r.ok){
+      const extra = (pick.distance!=null) ? ` • ระยะ ${pick.distance} ม.` : '';
+      const accTxt = (geo.acc!=null) ? ` • acc ±${Math.round(geo.acc)} ม.` : '';
+      const arTxt  = (pick.acceptRadius!=null) ? ` • เผื่อรัศมี ${pick.acceptRadius} ม.` : '';
+      box.innerHTML =
+        `✅ <b>สวัสดี พี่${profile.displayName}</b><br>`+
+        `${thaiDate()} • <b>${mode==='checkout'?'ออกงาน':'เข้างาน'}</b> เวลา <b>${thaiTime()}</b><br>`+
+        `สถานที่: <b>${placeUsed}</b>${extra}${accTxt}${arTxt}`+
+        warnHtml + outNote +
+        `<div style="color:#16A34A;margin-top:6px">บันทึกเรียบร้อยแล้วค่ะ</div>`;
+      if (liff.isInClient()) $('#btnClose').classList.remove('hidden'); // ไม่ปิดเอง ให้ผู้ใช้กด
+    } else {
+      box.innerHTML = `⚠️ บันทึกไม่สำเร็จ (${r.status}) กรุณาลองใหม่`;
+    }
+  } catch(e) {
+    showError(e?.message||e);
+  } finally {
+    $('#btnIn').disabled = false; $('#btnOut').disabled = false;
+  }
+}
+
+$('#btnIn').addEventListener('click', ()=> send('checkin'));
+$('#btnOut').addEventListener('click',()=> send('checkout'));
+$('#btnClose').addEventListener('click', () => { if (liff.isInClient()) liff.closeWindow(); });
+</script>
+</body>
+</html>
